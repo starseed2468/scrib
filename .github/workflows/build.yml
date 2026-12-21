@@ -1,0 +1,84 @@
+name: Build ScribBora APK
+
+on:
+  push:
+    paths:
+      - 'project.zip'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Unzip project
+        run: |
+          set -o pipefail
+          rm -rf src_app && mkdir src_app
+          unzip -q project.zip -d src_app 2>&1 | tee -a build-log.txt
+          SETTINGS="$(find src_app -maxdepth 3 -name 'settings.gradle*' | head -1)"
+          if [ -z "$SETTINGS" ]; then
+            echo "ERROR: settings.gradle not found inside project.zip" | tee -a build-log.txt
+            exit 1
+          fi
+          echo "PROJECT_ROOT=$(dirname "$SETTINGS")" >> "$GITHUB_ENV"
+          echo "Project root: $(dirname "$SETTINGS")" | tee -a build-log.txt
+
+      - name: Prepare Java, Gradle 8.7 and Android SDK
+        run: |
+          set -o pipefail
+          {
+            echo "JAVA_HOME_17_X64=$JAVA_HOME_17_X64"
+            echo "ANDROID_HOME=$ANDROID_HOME"
+            ls "$JAVA_HOME_17_X64/bin" | head -3
+            echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+            echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+            curl -fsSL -o gradle.zip https://services.gradle.org/distributions/gradle-8.7-bin.zip
+            unzip -q gradle.zip -d "$HOME/gradle"
+            echo "$HOME/gradle/gradle-8.7/bin" >> "$GITHUB_PATH"
+            echo "Gradle downloaded"
+            (yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1) || true
+            echo "SDK licenses accepted"
+          } 2>&1 | tee -a build-log.txt
+
+      - name: Build debug APK
+        working-directory: ${{ env.PROJECT_ROOT }}
+        run: |
+          set -o pipefail
+          java -version 2>&1 | tee -a "$GITHUB_WORKSPACE/build-log.txt"
+          gradle --version 2>&1 | tee -a "$GITHUB_WORKSPACE/build-log.txt"
+          gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee -a "$GITHUB_WORKSPACE/build-log.txt"
+
+      - name: Name the APK
+        run: |
+          mkdir -p dist
+          ls -la "$PROJECT_ROOT"/app/build/outputs/apk/debug/
+          cp "$PROJECT_ROOT"/app/build/outputs/apk/debug/*.apk dist/ScribBora.apk
+
+      - name: Error summary
+        if: failure()
+        run: |
+          {
+            echo "## ❌ Build failed"
+            echo '```'
+            tail -n 5 build-log.txt
+            grep -nE "error:|e: |FAILED|What went wrong|Execution failed|cannot find symbol|Could not|ERROR" build-log.txt | head -40 || true
+            echo '```'
+            echo "Full log: download the **build-log** artifact."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build-log.txt
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScribBora-debug-apk
+          path: dist/ScribBora.apk
